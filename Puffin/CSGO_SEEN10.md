@@ -202,6 +202,18 @@ DDP 梯度与验证数值归约继续使用 NCCL。单卡保存直接记录本�
 ## aligned推理与共享评测
 
 ```bash
+bash scripts/run_csgo_seen10.sh infer --experiment "$EXP" --seed 42 \
+    --selection late --output-root "$ALIGNED_ROOT" --mode both \
+    --steps 50 --cfg-scale 4.5 \
+    --inference-engine compiled --batch-size 16 --decoder-chunk-size 1 \
+    --prediction-tag native50_compiled_b16
+
+bash scripts/run_csgo_seen10.sh eval --experiment "$EXP" --seed 42 \
+    --selection late --output-root "$ALIGNED_ROOT" --task both \
+    --prediction-tag native50_compiled_b16
+```
+
+```bash
 for selection in late best; do
   bash scripts/run_csgo_seen10.sh infer --experiment "$EXP" --seed 42 \
     --selection "$selection" --output-root "$ALIGNED_ROOT" --mode both \
