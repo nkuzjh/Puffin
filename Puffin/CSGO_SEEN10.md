@@ -229,6 +229,237 @@ for selection in late best; do
 done
 ```
 
+### 本机手动评测 step 8000（待执行）
+
+以下两段分别复制到两个 Bash 终端执行：discrete 推理使用物理 GPU 0，
+continuous 推理使用物理 GPU 1。每段在本轨推理完成后独立运行本轨评测，
+无需等待另一轨。当前共享评测环境是 CPU 版 PyTorch，评测沿用
+`CUDA_VISIBLE_DEVICES=''`，两张卡仅用于并行推理。
+若此前使用同一输出根和标签的 `--mode both` 流程仍在运行，先在原始终端退出，
+确认旧进程已经结束，再分别启动以下两段；不要让旧流程与新流程并发写入同一轨。
+相同配置下已有的有效 JPEG 可由推理续用，无需另换输出标签重生。
+`--selection late` 是独立 step 8000 输出根中的目录命名空间；
+`--checkpoint` 明确加载 step 8000 权重，不修改原训练根的 `late.pth`。
+两终端同时初始化时，已有同目标链接可复用；不同目标、断链或普通文件会报错。
+
+终端 1：discrete（GPU 0）
+
+```bash
+(
+  set -euo pipefail
+  cd /data/jiahao/task/Puffin/Puffin
+  source scripts/activate_csgo_seen10.sh
+  export CSGO_DATA_ROOT=/data/jiahao/data/csgo_benchmark_v2
+  export SHARED_EVAL_DIR=/data/jiahao/task/csgo_benchmark_v2_eval_general
+  export UNILIP_FVD_CACHE_DIR=/data2/jiahao/UniLIP/loaded_models
+  unset EVAL_PYTHON UNILIP_PYTHON
+  EXP=csgo_seen10_exp32gen_aligned
+  ALIGNED_ROOT="$PWD/outputs/$EXP/Puffin"
+  CHECKPOINT8000="$ALIGNED_ROOT/seed_42/checkpoints/step_00008000.pth"
+  STEP8000_ROOT="$PWD/outputs/${EXP}_step8000/Puffin"
+  STEP8000_LINK="$STEP8000_ROOT/seed_42/checkpoints/late.pth"
+  STEP8000_TAG=step8000_native50_compiled_b16
+  [[ -f "$CHECKPOINT8000" && -x "$SHARED_EVAL_DIR/.venv/bin/python" ]]
+
+  mkdir -p "$STEP8000_ROOT/seed_42/checkpoints"
+  if ! ln -sT -- "$CHECKPOINT8000" "$STEP8000_LINK" 2>/dev/null; then
+    if [[ ! -L "$STEP8000_LINK" || ! "$STEP8000_LINK" -ef "$CHECKPOINT8000" ]]; then
+      printf 'Refusing mismatched step 8000 checkpoint link: %s\n' "$STEP8000_LINK" >&2
+      exit 1
+    fi
+  fi
+
+  CUDA_VISIBLE_DEVICES=0 bash scripts/run_csgo_seen10.sh infer \
+    --experiment "$EXP" --seed 42 --selection late \
+    --checkpoint "$CHECKPOINT8000" --output-root "$STEP8000_ROOT" \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --mode discrete --steps 50 --cfg-scale 4.5 \
+    --inference-engine compiled --batch-size 16 --decoder-chunk-size 1 \
+    --prediction-tag "$STEP8000_TAG"
+
+  CUDA_VISIBLE_DEVICES='' bash scripts/run_csgo_seen10.sh eval \
+    --experiment "$EXP" --seed 42 --selection late \
+    --output-root "$STEP8000_ROOT" --task discrete \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --prediction-tag "$STEP8000_TAG"
+)
+```
+
+终端 2：continuous（GPU 1）
+
+```bash
+(
+  set -euo pipefail
+  cd /data/jiahao/task/Puffin/Puffin
+  source scripts/activate_csgo_seen10.sh
+  export CSGO_DATA_ROOT=/data/jiahao/data/csgo_benchmark_v2
+  export SHARED_EVAL_DIR=/data/jiahao/task/csgo_benchmark_v2_eval_general
+  export UNILIP_FVD_CACHE_DIR=/data2/jiahao/UniLIP/loaded_models
+  unset EVAL_PYTHON UNILIP_PYTHON
+  EXP=csgo_seen10_exp32gen_aligned
+  ALIGNED_ROOT="$PWD/outputs/$EXP/Puffin"
+  CHECKPOINT8000="$ALIGNED_ROOT/seed_42/checkpoints/step_00008000.pth"
+  STEP8000_ROOT="$PWD/outputs/${EXP}_step8000/Puffin"
+  STEP8000_LINK="$STEP8000_ROOT/seed_42/checkpoints/late.pth"
+  STEP8000_TAG=step8000_native50_compiled_b16
+  [[ -f "$CHECKPOINT8000" && -x "$SHARED_EVAL_DIR/.venv/bin/python" ]]
+
+  mkdir -p "$STEP8000_ROOT/seed_42/checkpoints"
+  if ! ln -sT -- "$CHECKPOINT8000" "$STEP8000_LINK" 2>/dev/null; then
+    if [[ ! -L "$STEP8000_LINK" || ! "$STEP8000_LINK" -ef "$CHECKPOINT8000" ]]; then
+      printf 'Refusing mismatched step 8000 checkpoint link: %s\n' "$STEP8000_LINK" >&2
+      exit 1
+    fi
+  fi
+
+  CUDA_VISIBLE_DEVICES=1 bash scripts/run_csgo_seen10.sh infer \
+    --experiment "$EXP" --seed 42 --selection late \
+    --checkpoint "$CHECKPOINT8000" --output-root "$STEP8000_ROOT" \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --mode continuous --steps 50 --cfg-scale 4.5 \
+    --inference-engine compiled --batch-size 16 --decoder-chunk-size 1 \
+    --prediction-tag "$STEP8000_TAG"
+
+  CUDA_VISIBLE_DEVICES='' bash scripts/run_csgo_seen10.sh eval \
+    --experiment "$EXP" --seed 42 --selection late \
+    --output-root "$STEP8000_ROOT" --task continuous \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --prediction-tag "$STEP8000_TAG"
+)
+```
+
+两轨预测分别写入
+`outputs/csgo_seen10_exp32gen_aligned_step8000/Puffin/seed_42/predictions/late/step8000_native50_compiled_b16/discrete/`
+和相邻的 `continuous/` 子目录；完整数量分别为 20,000 张和 12,800 张。
+不传 `--maps` 或 `--max-samples`。成功后分别读取：
+
+```text
+outputs/csgo_seen10_exp32gen_aligned_step8000/Puffin/seed_42/evaluation_shared/late/step8000_native50_compiled_b16/discrete/summary_equal_map.json
+outputs/csgo_seen10_exp32gen_aligned_step8000/Puffin/seed_42/evaluation_shared/late/step8000_native50_compiled_b16/continuous/summary_equal_map.json
+```
+
+同一轨在同一输出目录只运行一个进程。共享评测器要求该轨的正式评测输出目录为空；
+已有完整 `summary_equal_map.json` 时，可直接读取上述结果文件。以上仅列出待执行命令。
+
+### 本机手动评测 step 12000（待执行）
+
+以下整段在同一个 Bash 终端执行。使用独立输出根保存 step 12000 的预测和指标；
+只在该根内创建 `late.pth` 链接，原训练目录的 `late.pth`、`best.pth` 和
+`step_00012000.pth` 均不改动。`--selection late` 是现有 aligned 入口要求的目录命名空间；
+`--checkpoint` 显式指定实际推理权重。独立根的 `late.pth` 指向同一文件，使正式评测入口
+仍能核查预测清单中的 checkpoint 哈希、数据身份、完整样本数和两轨权重一致性。
+
+```bash
+(
+  set -euo pipefail
+  cd /data/jiahao/task/Puffin/Puffin
+  source scripts/activate_csgo_seen10.sh
+  export CSGO_DATA_ROOT=/data/jiahao/data/csgo_benchmark_v2
+  export SHARED_EVAL_DIR=/data/jiahao/task/csgo_benchmark_v2_eval_general
+  export UNILIP_FVD_CACHE_DIR=/data2/jiahao/UniLIP/loaded_models
+  unset EVAL_PYTHON UNILIP_PYTHON
+  EXP=csgo_seen10_exp32gen_aligned
+  ALIGNED_ROOT="$PWD/outputs/$EXP/Puffin"
+  CHECKPOINT12000="$ALIGNED_ROOT/seed_42/checkpoints/step_00012000.pth"
+  STEP12000_ROOT="$PWD/outputs/${EXP}_step12000/Puffin"
+  STEP12000_LINK="$STEP12000_ROOT/seed_42/checkpoints/late.pth"
+  STEP12000_TAG=step12000_native50_compiled_b16
+  [[ -f "$CHECKPOINT12000" && -x "$SHARED_EVAL_DIR/.venv/bin/python" ]]
+
+  mkdir -p "$STEP12000_ROOT/seed_42/checkpoints"
+  if [[ -e "$STEP12000_LINK" || -L "$STEP12000_LINK" ]]; then
+    if [[ ! -L "$STEP12000_LINK" || ! "$STEP12000_LINK" -ef "$CHECKPOINT12000" ]]; then
+      printf 'Refusing mismatched step 12000 checkpoint link: %s\n' "$STEP12000_LINK" >&2
+      exit 1
+    fi
+  else
+    ln -s "$CHECKPOINT12000" "$STEP12000_LINK"
+  fi
+
+  CUDA_VISIBLE_DEVICES=0 bash scripts/run_csgo_seen10.sh infer \
+    --experiment "$EXP" --seed 42 --selection late \
+    --checkpoint "$CHECKPOINT12000" --output-root "$STEP12000_ROOT" \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --mode both --steps 50 --cfg-scale 4.5 \
+    --inference-engine compiled --batch-size 16 --decoder-chunk-size 1 \
+    --prediction-tag "$STEP12000_TAG"
+
+  CUDA_VISIBLE_DEVICES='' bash scripts/run_csgo_seen10.sh eval \
+    --experiment "$EXP" --seed 42 --selection late \
+    --output-root "$STEP12000_ROOT" --task both \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --prediction-tag "$STEP12000_TAG"
+)
+```
+
+推理只使用一张逻辑 GPU 0；可修改 `CUDA_VISIBLE_DEVICES=0` 选择物理卡。
+评测命令隐藏 GPU，评测器自动选择 CPU，并默认使用共享评测器的
+`.venv/bin/python`。这里清除旧的 `EVAL_PYTHON` / `UNILIP_PYTHON`，避免显式路径
+被解析到环境内的真实 Python 文件，丢失该虚拟环境的依赖。
+`UNILIP_FVD_CACHE_DIR` 指向本机迁移后的 I3D 权重目录，供连续评测计算 FVD。
+完整输出应为 20,000 张离散图和 12,800 张连续图；不传 `--maps` 或
+`--max-samples`。成功后分别读取：
+
+```text
+outputs/csgo_seen10_exp32gen_aligned_step12000/Puffin/seed_42/evaluation_shared/late/step12000_native50_compiled_b16/discrete/summary_equal_map.json
+outputs/csgo_seen10_exp32gen_aligned_step12000/Puffin/seed_42/evaluation_shared/late/step12000_native50_compiled_b16/continuous/summary_equal_map.json
+```
+
+此段仅列出待执行命令，不代表已有 step 12000 评测结果。两模型不要同时占用同一张 GPU。
+
+### 推理 batch 吞吐测试（手动、未执行）
+
+只在选定 GPU 有足够空闲显存、且不会与现有作业争资源时，逐次手动运行本节。当前没有 batch 24/32 的实测速度或容量结论。固定 step 12000、seed 42、discrete 前 192 个样本、compiled、50 步、CFG 4.5、448 输出与 decoder chunk 1；每次仅改变推理 batch。先测 16，再测 24；仅当 24 有收益且有显存余量时考虑 32。192 可被 16、24、32 整除，分别得到 12、8、6 个完整 batch。不要用真值图像挑选成绩；partial probe 不进入正式评测，也无需创建 `late.pth` 链接。
+
+下列命令一次只运行一个 batch 16 测试。之后如需测试 24 或 32，逐次将 `PROBE_BATCH=16` 改为对应数值并单独执行整段；每次使用全新根和独立 batch 标签，不要并发运行模型或与正式 step 12000 输出混写。`/usr/bin/time` 包括模型加载与首次编译，供记录总等待时间，不代表稳态吞吐。
+
+```bash
+(
+  set -euo pipefail
+  cd /data/jiahao/task/Puffin/Puffin
+  source scripts/activate_csgo_seen10.sh
+  export CSGO_DATA_ROOT=/data/jiahao/data/csgo_benchmark_v2
+  export SHARED_EVAL_DIR=/data/jiahao/task/csgo_benchmark_v2_eval_general
+  EXP=csgo_seen10_exp32gen_aligned
+  ALIGNED_ROOT="$PWD/outputs/$EXP/Puffin"
+  CHECKPOINT12000="$ALIGNED_ROOT/seed_42/checkpoints/step_00012000.pth"
+  PROBE_BATCH=16
+  PROBE_TAG="step12000_native50_compiled_probe_b${PROBE_BATCH}"
+  PROBE_ROOT="$PWD/outputs/infer_batch_probe_step12000/puffin_compiled_b${PROBE_BATCH}_decoder1_discrete_192"
+  [[ -f "$CHECKPOINT12000" ]]
+  [[ ! -e "$PROBE_ROOT" && ! -L "$PROBE_ROOT" ]] || { printf 'Probe root already exists: %s\n' "$PROBE_ROOT" >&2; exit 1; }
+
+  CUDA_VISIBLE_DEVICES=0 /usr/bin/time -f 'process_elapsed_seconds=%e' \
+    bash scripts/run_csgo_seen10.sh infer --experiment "$EXP" --seed 42 \
+    --selection late --checkpoint "$CHECKPOINT12000" --output-root "$PROBE_ROOT" \
+    --data-root "$CSGO_DATA_ROOT" --shared-eval-dir "$SHARED_EVAL_DIR" \
+    --max-samples 192 --mode discrete --steps 50 --cfg-scale 4.5 \
+    --inference-engine compiled --batch-size "$PROBE_BATCH" --decoder-chunk-size 1 \
+    --prediction-tag "$PROBE_TAG"
+
+  "$PUFFIN_PYTHON" - "$PROBE_ROOT/seed_42/predictions/late/$PROBE_TAG/discrete/gen_imgs" "$PROBE_BATCH" <<'PY'
+import sys
+from pathlib import Path
+
+root, batch_size = Path(sys.argv[1]), int(sys.argv[2])
+images = sorted((path.stat().st_mtime_ns, path) for path in root.rglob("*.jpg"))
+assert len(images) == 192 and 192 % batch_size == 0
+assert 192 // batch_size >= 3
+# Images are written sequentially. The last JPEG mtime approximates each batch end.
+ends = [images[index - 1][0] for index in range(batch_size, 193, batch_size)]
+assert all(later > earlier for earlier, later in zip(ends, ends[1:])), "Non-increasing batch-end mtimes"
+intervals = [(later - earlier) / 1e9 for earlier, later in zip(ends, ends[1:])]
+steady_images = batch_size * len(intervals)
+steady_seconds = sum(intervals)
+print(f"after_first_batch_mtime_estimate: {steady_images} images / {steady_seconds:.3f} s = {steady_images / steady_seconds:.3f} images/s")
+PY
+)
+```
+
+用同一文件系统、相近设备负载下的上述 JPEG 批末写盘时间估计端到端生成吞吐；它包括后续 batch 的推理、解码和写盘，但只是基于文件 mtime 的近似值，不包含首批、模型加载或编译。不要用同一批内逐图写盘的毫秒间隔估算模型速度。每次都检查目录原先不存在、恰有 192 张 JPEG 且至少有多个完整批次，以打印的 `images/s` 比较吞吐。若比较单个 batch 的平均耗时，batch 24 须小于 batch 16 的 1.5 倍，batch 32 须小于 batch 16 的 2 倍；若比较固定 192 张图的总耗时，则新配置必须更短。首次编译成本另用进程总时长衡量。
+
+若新 batch 用于正式结果，必须使用新的正式输出根及 prediction tag 完整重生两轨，不能复用或混入旧 batch 16 图片。若旧 profile 已完成 `n`/总数 `N` 张，单纯抵消重生工作至少需要新吞吐达到旧吞吐的 `N/(N-n)` 倍，另须计入探针和编译成本。若严格比较 step 12000 与 19500，应统一 engine、batch 和解码设置（现有 19500 为 batch 16），否则在结果中披露设置差异。本节不触发 19500 重跑。
+
 可用`--mode discrete`/`continuous`分别执行；同一selection的两轨必须使用同一checkpoint。
 默认官方采样为FlowMatchEuler、50步、CFG4.5、shift3、BF16、seed42、空negative prompt，
 不启用thinking、不做best-of-N。CFG以双分支batch计算，不改变源样本计数。
